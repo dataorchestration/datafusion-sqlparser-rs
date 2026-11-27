@@ -812,3 +812,67 @@ fn parse_use() {
         ])))
     );
 }
+
+/// DuckDB's PIVOT statement: the pivot values are found when the query runs
+/// (<https://duckdb.org/docs/sql/statements/pivot>).
+#[test]
+fn parse_pivot_statement() {
+    let query = duckdb_and_generic().verified_query(
+        "PIVOT orders ON order_status USING count(*) GROUP BY state ORDER BY state LIMIT 10000",
+    );
+    match *query.body {
+        SetExpr::Pivot(pivot) => {
+            assert_eq!(pivot.source.to_string(), "orders");
+            assert_eq!(pivot.on, vec![Expr::Identifier(Ident::new("order_status"))]);
+            assert_eq!(pivot.using.len(), 1);
+            assert_eq!(pivot.using[0].to_string(), "count(*)");
+            assert_eq!(pivot.group_by, vec![Expr::Identifier(Ident::new("state"))]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(query.order_by.unwrap().to_string(), "ORDER BY state");
+    // A subquery source, several pivot columns and values, aliases, an IN list.
+    duckdb().verified_stmt(
+        "PIVOT (SELECT state, order_status, amount FROM orders WHERE state IS NOT NULL) ON order_status IN ('Delivered', 'Lost'), year USING sum(amount) AS total, count(*) AS n GROUP BY state",
+    );
+    // ON alone; USING and GROUP BY are optional.
+    duckdb().verified_stmt("PIVOT orders ON order_status");
+    // In a CTE, a derived table and a set operation.
+    duckdb().verified_stmt(
+        "WITH p AS (PIVOT orders ON order_status USING count(*) GROUP BY state) SELECT * FROM p",
+    );
+    duckdb().verified_stmt("SELECT * FROM (PIVOT orders ON order_status USING count(*) GROUP BY state) AS p WHERE state = 'DL'");
+    duckdb().verified_stmt(
+        "WITH res_1 AS (SELECT * FROM orders) PIVOT res_1 ON order_status USING count(*)",
+    );
+    // The standard PIVOT table factor is unchanged.
+    duckdb().verified_stmt(
+        "SELECT * FROM orders PIVOT(count(*) FOR order_status IN ('Delivered', 'Lost'))",
+    );
+    assert!(duckdb()
+        .parse_sql_statements("PIVOT orders USING count(*)")
+        .is_err());
+    assert!(duckdb()
+        .parse_sql_statements("PIVOT ON order_status")
+        .is_err());
+}
+
+#[test]
+fn parse_unpivot_statement() {
+    let query = duckdb_and_generic()
+        .verified_query("UNPIVOT monthly ON jan, feb, mar INTO NAME month VALUE sales");
+    match *query.body {
+        SetExpr::Unpivot(unpivot) => {
+            assert_eq!(unpivot.source.to_string(), "monthly");
+            assert_eq!(unpivot.on.len(), 3);
+            assert_eq!(unpivot.name, Some(Ident::new("month")));
+            assert_eq!(unpivot.value, vec![Ident::new("sales")]);
+        }
+        other => panic!("{other:?}"),
+    }
+    duckdb().verified_stmt("UNPIVOT (SELECT 1 AS a, 2 AS b) ON a, b");
+    duckdb().verified_stmt("UNPIVOT monthly ON (jan, feb) AS q1, (mar, apr) AS q2 INTO NAME quarter VALUE month_1, month_2");
+    duckdb().verified_stmt(
+        "SELECT * FROM (UNPIVOT monthly ON jan, feb INTO NAME month VALUE sales) AS u",
+    );
+}

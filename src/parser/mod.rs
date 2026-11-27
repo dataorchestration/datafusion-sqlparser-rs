@@ -481,6 +481,11 @@ impl<'a> Parser<'a> {
                     self.prev_token();
                     self.parse_query().map(Statement::Query)
                 }
+                Keyword::PIVOT | Keyword::UNPIVOT if dialect_of!(self is DuckDbDialect | GenericDialect) =>
+                {
+                    self.prev_token();
+                    self.parse_query().map(Statement::Query)
+                }
                 Keyword::TRUNCATE => self.parse_truncate(),
                 Keyword::ATTACH => {
                     if dialect_of!(self is DuckDbDialect) {
@@ -9477,6 +9482,14 @@ impl<'a> Parser<'a> {
             SetExpr::Values(self.parse_values(is_mysql)?)
         } else if self.parse_keyword(Keyword::TABLE) {
             SetExpr::Table(Box::new(self.parse_as_table()?))
+        } else if dialect_of!(self is DuckDbDialect | GenericDialect)
+            && self.parse_keyword(Keyword::PIVOT)
+        {
+            SetExpr::Pivot(Box::new(self.parse_pivot_query()?))
+        } else if dialect_of!(self is DuckDbDialect | GenericDialect)
+            && self.parse_keyword(Keyword::UNPIVOT)
+        {
+            SetExpr::Unpivot(Box::new(self.parse_unpivot_query()?))
         } else {
             return self.expected(
                 "SELECT, VALUES, or a subquery in the query body",
@@ -11057,6 +11070,54 @@ impl<'a> Parser<'a> {
         };
 
         Ok(ExprWithAlias { expr, alias })
+    }
+
+    /// DuckDB's `PIVOT` statement after its keyword:
+    /// `<source> ON <expr>, ... [USING <aggregate> [AS <alias>], ...] [GROUP BY <expr>, ...]`
+    /// (the query's ORDER BY and LIMIT follow as for any query body).
+    pub fn parse_pivot_query(&mut self) -> Result<PivotQuery, ParserError> {
+        let source = self.parse_table_factor()?;
+        self.expect_keyword(Keyword::ON)?;
+        let on = self.parse_comma_separated(Parser::parse_expr)?;
+        let using = if self.parse_keyword(Keyword::USING) {
+            self.parse_comma_separated(Parser::parse_expr_with_alias)?
+        } else {
+            vec![]
+        };
+        let group_by = if self.parse_keywords(&[Keyword::GROUP, Keyword::BY]) {
+            self.parse_comma_separated(Parser::parse_expr)?
+        } else {
+            vec![]
+        };
+        Ok(PivotQuery {
+            source,
+            on,
+            using,
+            group_by,
+        })
+    }
+
+    /// DuckDB's `UNPIVOT` statement after its keyword:
+    /// `<source> ON <expr> [AS <alias>], ... [INTO NAME <name> VALUE <value>, ...]`.
+    pub fn parse_unpivot_query(&mut self) -> Result<UnpivotQuery, ParserError> {
+        let source = self.parse_table_factor()?;
+        self.expect_keyword(Keyword::ON)?;
+        let on = self.parse_comma_separated(Parser::parse_expr_with_alias)?;
+        let (name, value) = if self.parse_keyword(Keyword::INTO) {
+            self.expect_keyword(Keyword::NAME)?;
+            let name = self.parse_identifier(false)?;
+            self.expect_keyword(Keyword::VALUE)?;
+            let value = self.parse_comma_separated(|p| p.parse_identifier(false))?;
+            (Some(name), value)
+        } else {
+            (None, vec![])
+        };
+        Ok(UnpivotQuery {
+            source,
+            on,
+            name,
+            value,
+        })
     }
 
     pub fn parse_pivot_table_factor(

@@ -189,6 +189,18 @@ impl Spanned for SetExpr {
             SetExpr::Insert(statement) => statement.span(),
             SetExpr::Table(_) => Span::empty(),
             SetExpr::Update(statement) => statement.span(),
+            SetExpr::Pivot(pivot) => union_spans(
+                core::iter::once(pivot.source.span())
+                    .chain(pivot.on.iter().map(|e| e.span()))
+                    .chain(pivot.using.iter().map(|e| e.span()))
+                    .chain(pivot.group_by.iter().map(|e| e.span())),
+            ),
+            SetExpr::Unpivot(unpivot) => union_spans(
+                core::iter::once(unpivot.source.span())
+                    .chain(unpivot.on.iter().map(|e| e.span()))
+                    .chain(unpivot.name.iter().map(|i| i.span))
+                    .chain(unpivot.value.iter().map(|i| i.span)),
+            ),
         }
     }
 }

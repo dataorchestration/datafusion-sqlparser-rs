@@ -157,6 +157,10 @@ pub enum SetExpr {
     Insert(Statement),
     Update(Statement),
     Table(Box<Table>),
+    /// DuckDB's `PIVOT` statement
+    Pivot(Box<PivotQuery>),
+    /// DuckDB's `UNPIVOT` statement
+    Unpivot(Box<UnpivotQuery>),
 }
 
 impl SetExpr {
@@ -179,6 +183,8 @@ impl fmt::Display for SetExpr {
             SetExpr::Insert(v) => write!(f, "{v}"),
             SetExpr::Update(v) => write!(f, "{v}"),
             SetExpr::Table(t) => write!(f, "{t}"),
+            SetExpr::Pivot(p) => write!(f, "{p}"),
+            SetExpr::Unpivot(u) => write!(f, "{u}"),
             SetExpr::SetOperation {
                 left,
                 right,
@@ -198,6 +204,85 @@ impl fmt::Display for SetExpr {
                 Ok(())
             }
         }
+    }
+}
+
+/// DuckDB's `PIVOT` statement, a query body:
+///
+/// `PIVOT <source> ON <expr>, ... [USING <aggregate> [AS <alias>], ...] [GROUP BY <expr>, ...]`
+///
+/// The values of the `ON` expressions become columns; they are found when the query runs
+/// unless an `ON` expression lists them (`ON col IN (...)`). Unlike the
+/// [`TableFactor::Pivot`] of the SQL standard, no value list is required.
+///
+/// See <https://duckdb.org/docs/sql/statements/pivot>.
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+pub struct PivotQuery {
+    /// A table, a derived table or another table factor.
+    pub source: TableFactor,
+    /// The expressions whose values become columns.
+    pub on: Vec<Expr>,
+    /// The aggregates in each new column; empty for DuckDB's default, `count(*)`.
+    pub using: Vec<ExprWithAlias>,
+    /// The rows; empty to group by every other column of the source.
+    pub group_by: Vec<Expr>,
+}
+
+impl fmt::Display for PivotQuery {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            f,
+            "PIVOT {} ON {}",
+            self.source,
+            display_comma_separated(&self.on)
+        )?;
+        if !self.using.is_empty() {
+            write!(f, " USING {}", display_comma_separated(&self.using))?;
+        }
+        if !self.group_by.is_empty() {
+            write!(f, " GROUP BY {}", display_comma_separated(&self.group_by))?;
+        }
+        Ok(())
+    }
+}
+
+/// DuckDB's `UNPIVOT` statement, a query body:
+///
+/// `UNPIVOT <source> ON <expr> [AS <alias>], ... [INTO NAME <name> VALUE <value>, ...]`
+///
+/// See <https://duckdb.org/docs/sql/statements/unpivot>.
+#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "visitor", derive(Visit, VisitMut))]
+pub struct UnpivotQuery {
+    /// A table, a derived table or another table factor.
+    pub source: TableFactor,
+    /// The columns (or column groups, `(a, b) AS q1`) turned into rows.
+    pub on: Vec<ExprWithAlias>,
+    /// The column naming each unpivoted column (`INTO NAME`); DuckDB's default `name` when absent.
+    pub name: Option<Ident>,
+    /// The value columns (`VALUE`); DuckDB's default `value` when empty.
+    pub value: Vec<Ident>,
+}
+
+impl fmt::Display for UnpivotQuery {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            f,
+            "UNPIVOT {} ON {}",
+            self.source,
+            display_comma_separated(&self.on)
+        )?;
+        if let Some(name) = &self.name {
+            write!(
+                f,
+                " INTO NAME {name} VALUE {}",
+                display_comma_separated(&self.value)
+            )?;
+        }
+        Ok(())
     }
 }
 
